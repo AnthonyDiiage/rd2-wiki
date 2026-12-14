@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from './fixtures';
 import { readTree } from '../helpers/read-tree';
 
-test('FR1. Les interfaces de l’arbre et du simulateur sont en français sans publier la langue', async ({ page }) => {
+test('FR1. Les interfaces de l’arbre et du simulateur sont en français et indexables', async ({ page }) => {
   for (const [path, title] of [['/fr/tree/', 'Arbre des dés'], ['/fr/sim/', 'Simulateur de l’arbre des dés']] as const) {
     await page.goto(path);
     await expect(page.locator('html')).toHaveAttribute('lang', 'fr');
-    await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+    await expectIndexable(page, path);
     await expect(page.locator('h1')).toContainText(title);
     await expect(page.locator('#site-nav')).toContainText('Arbre des dés');
   }
@@ -16,11 +16,11 @@ test('FR2. La date ne fait pas grandir la navigation française et les liens de 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/fr/dice/');
   const navHeight = (await page.locator('#site-nav').boundingBox())!.height;
-  for (const width of [320, 721, 760, 800, 878, 896, 897, 1280]) {
+  for (const width of [320, 721, 760, 800, 878, 896, 897, 1024, 1152, 1153, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto('/fr/dice/');
     const updated = page.locator('#site-nav .nav-updated');
-    if (width <= 896) await expect(updated).toBeHidden();
+    if (width <= 1152) await expect(updated).toBeHidden();
     else await expect(updated).toBeVisible();
     expect((await page.locator('#site-nav').boundingBox())!.height, `${width}px`).toBe(navHeight);
     const links = page.locator('#site-nav .nav-lang');
@@ -59,7 +59,8 @@ test('FR4. Accueil, guide et contribution affichent les textes français', async
   ] as const) {
     await page.goto(path);
     await expect(page.locator('html')).toHaveAttribute('lang', 'fr');
-    await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+    if (path === '/fr/404/') await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+    else await expectIndexable(page, path);
     await expect(page.locator(selector)).toContainText(text);
     expect(await allText(page), path).not.toMatch(/[㐀-鿿]/);
   }
@@ -83,6 +84,21 @@ test('FR6. Les pages françaises restent lisibles sur un écran étroit', async 
       expect(scrollWidth, `${path} @${width}`).toBeLessThanOrEqual(viewportWidth + 1);
     }
   }
+});
+
+test('FR7. Le sélecteur propose le français sur les trois versions du site', async ({ page }) => {
+  for (const [path, target] of [
+    ['/tree/', '/fr/tree/'],
+    ['/en/tree/', '/fr/tree/'],
+    ['/events/', '/fr/'],
+  ] as const) {
+    await page.goto(path);
+    await expect(page.locator('#site-nav .nav-lang[lang="fr"]')).toHaveAttribute('href', target);
+    await expect(page.locator('#site-nav .nav-lang[lang="fr"]')).toHaveAccessibleName('Français');
+  }
+  await page.goto('/fr/tree/');
+  await expect(page.locator('#site-nav .nav-lang[lang="fr"]')).toHaveCount(0);
+  await expect(page.locator('#site-nav .nav-lang[lang="en"]')).toHaveAttribute('href', '/en/tree/');
 });
 
 // 英文版 /en/tree/（src/lib/i18n.ts、src/lib/localize-tree.ts）。同一支頁面依網址前綴輸出，
@@ -695,7 +711,7 @@ const SWITCH = [
 test('EN33. 導覽列的語言切換：連同一頁的另一個語言（沒有就連那個語言的首頁），按下去就換過去', async ({ page }) => {
   for (const [from, to, text, lang, label] of SWITCH) {
     await page.goto(from);
-    const sw = page.locator(LANG_SWITCH);
+    const sw = page.locator(LANG_SWITCH).first();
     await expect(sw, from).toHaveCount(1);
     await expect(sw, from).toHaveAttribute('href', to);
     await expect(sw, from).toHaveText(text);
@@ -703,14 +719,14 @@ test('EN33. 導覽列的語言切換：連同一頁的另一個語言（沒有�
     await expect(sw, from).toHaveAttribute('hreflang', lang);
     await expect(sw, from).toHaveAccessibleName(label);
     // 在導覽列最右端、捲動盒外面（窄螢幕上不會被捲走）。
-    expect(await sw.evaluate(el => el.parentElement!.id === 'site-nav' && !el.nextElementSibling), from).toBe(true);
+    expect(await sw.evaluate(el => el.parentElement!.id === 'site-nav'), from).toBe(true);
   }
   // 真的按下去：繁中 → 英文 → 繁中，回到同一頁。
   await page.goto('/tree/');
-  await page.locator(LANG_SWITCH).click();
+  await page.locator(LANG_SWITCH).first().click();
   await page.waitForURL(/\/en\/tree\/$/);
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await page.locator(LANG_SWITCH).click();
+  await page.locator(LANG_SWITCH).first().click();
   await page.waitForURL(/\/tree\/$/);
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hant');
   expect(new URL(page.url()).pathname).toBe('/tree/');
@@ -746,17 +762,18 @@ test('EN33. 導覽列的語言切換：連同一頁的另一個語言（沒有�
   await expect(page.locator(LANG_SWITCH)).toHaveAttribute('href', '/en/');
 });
 
-test('EN34. 語言切換在 320／390／720／721／1280 都完整看得見、點得到；導覽列一行、高度跟 1280 一樣（英文頁 721 寬也是）', { tag: '@mobile' }, async ({ page }) => {
+test('EN34. 三種語言的切換鈕在窄螢幕可見、可點；導覽列維持一行', { tag: '@mobile' }, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/dice/');
   const navH = (await page.locator('#site-nav').boundingBox())!.height;
-  for (const width of [320, 390, 720, 721, 800, 801, 1280]) {
+  for (const width of [280, 320, 390, 720, 721, 800, 801, 1024, 1152, 1153, 1280]) {
     await page.setViewportSize({ width, height: 800 });
-    for (const path of ['/dice/', '/en/dice/']) {
+    for (const path of ['/dice/', '/en/dice/', '/fr/dice/']) {
       await page.goto(path);
       const r = await page.evaluate(sel => {
         const nav = document.getElementById('site-nav')!;
-        const sw = document.querySelector(sel)!;
+        const links = document.querySelectorAll(sel);
+        const sw = links.item(links.length - 1)!;
         const b = sw.getBoundingClientRect();
         const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
         return {
@@ -775,8 +792,8 @@ test('EN34. 語言切換在 320／390／720／721／1280 都完整看得見、�
       expect(r.hit, `${at}：語言切換被別的東西蓋住`).toBe(true);
       expect(r.rows, `${at}：導覽列折成 ${r.rows} 列`).toBe(1);
       expect(Math.abs(r.navH - navH), `${at}：導覽列高 ${r.navH}px（1280 是 ${navH}px）`).toBeLessThan(0.5);
-      // 「上次更新」：繁中 721 起顯示；英文的字比較寬，50em（800px）以下藏起來才放得下（chrome.css）。
-      const shown = width > 720 && (path === '/dice/' || width > 800);
+      // 「上次更新」：繁中 721 起顯示；英文與法文因為較寬，分別到 800／1152px 才顯示。
+      const shown = width > 720 && (path === '/dice/' || (path === '/en/dice/' && width > 800) || (path === '/fr/dice/' && width > 1152));
       expect(r.updated, `${at}：「上次更新」${r.updated ? '顯示' : '隱藏'}`).toBe(shown);
       expect(Math.abs(r.rightGap), `${at}：語言切換沒有貼在導覽列最右端（差 ${r.rightGap}px）`).toBeLessThan(1);
     }
